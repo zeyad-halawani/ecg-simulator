@@ -1,0 +1,9 @@
+These four scripts are copied unchanged from the 12-Lead EKG Generator
+(https://github.com/arpitre/12-Lead-Generator), MIT License.
+
+Copyright (c) 2026 12-Lead EKG Generator contributors
+
+See LICENSE-12-lead-generator.txt. Do not remove that notice.
+
+They are not loaded as ES modules. index.html includes them with ordinary
+script tags so the app still runs from file://.

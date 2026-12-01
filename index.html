@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ECG Simulator</title>
+<meta name="description" content="Offline ECG interpretation simulator for family medicine. Synthetic tracings only. Not for clinical use.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect fill='%23001834' width='32' height='32' rx='8'/%3E%3Cpath d='M3 16h6l2-5 3 10 2-5h13' fill='none' stroke='%238cdcc8' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 40 16"><polyline points="0,8 8,8 11,2 15,14 18,8 24,8 26,5 28,11 30,8 40,8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+    </span>
+    <span>
+      <b id="brandName">ECG Simulator</b>
+      <small id="brandSub">Family medicine · primary care</small>
+    </span>
+  </div>
+  <nav class="tabs" id="nav" aria-label="Sections"></nav>
+  <button type="button" class="lang" id="btnLang">عربي</button>
+</header>
+<main id="main"></main>
+<footer class="disc" id="foot"></footer>
+<script src="js/vendor/leads.js"></script>
+<script src="js/vendor/morphology.js"></script>
+<script src="js/vendor/rhythm.js"></script>
+<script src="js/vendor/generator.js"></script>
+<script src="js/render.js"></script>
+<script src="js/acquire.js"></script>
+<script src="js/calipers.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/cases.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
