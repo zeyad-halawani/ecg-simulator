@@ -19,6 +19,7 @@
   var cache = {};
   var traceCtl = null;
   var timerHandle = 0;
+  var lectHandle = 0;
 
   var state = {
     lang: 'en',
@@ -35,7 +36,11 @@
     session: null,
     lab: { rate: 72, rhythm: 'sinus', cond: 'none', injury: 'none', sev: 'moderate', pat: 'none' },
     compare: 'st',
-    paper: { speed: 25, gain: 10, filter: 'diagnostic' }
+    paper: { speed: 25, gain: 10, filter: 'diagnostic' },
+    headOpen: null,
+    focusLead: null,
+    place: { right: false, back: false, active: 'V1' },
+    lecture: null
   };
 
   function loadStore() {
@@ -198,7 +203,17 @@
     render();
   }
 
+  function stopLect() {
+    if (lectHandle) { clearInterval(lectHandle); lectHandle = 0; }
+  }
+
+  function headIsOpen() {
+    if (state.headOpen == null) return window.innerWidth >= 800;
+    return !!state.headOpen;
+  }
+
   function paintChrome() {
+    document.body.classList.toggle('lecture', currentRoute().name === 'lecture');
     document.getElementById('brandName').textContent = t('brand');
     document.getElementById('brandSub').textContent = t('brandSub');
     document.getElementById('btnLang').textContent = t('langBtn');
@@ -238,6 +253,8 @@
     if (parts[0] === 'progress') return { name: 'progress' };
     if (parts[0] === 'credits') return { name: 'credits' };
     if (parts[0] === 'exam') return { name: 'exam' };
+    if (parts[0] === 'place') return { name: 'place', fault: parts[1] || '' };
+    if (parts[0] === 'lecture') return { name: 'lecture', id: parts[1] || '' };
     return { name: 'cases' };
   }
 
@@ -245,11 +262,13 @@
     var y = window.scrollY;
     var paintKey = location.hash || '#/';
     stopTimer();
+    stopLect();
     traceCtl = null;
     Calipers.clear();
     paintChrome();
     var route = currentRoute();
     if (paintKey !== lastPaint) {
+      state.focusLead = null;
       if (route.name === 'case' || route.name === 'exam') {
         var cid = route.name === 'case' ? route.id : (state.session && state.session.ids[state.session.i]);
         var opened = cid && caseById(cid);
@@ -270,6 +289,8 @@
     else if (route.name === 'read') renderRead(main);
     else if (route.name === 'progress') renderProgress(main);
     else if (route.name === 'credits') renderCredits(main);
+    else if (route.name === 'place') renderPlace(main);
+    else if (route.name === 'lecture') renderLecture(main);
     else renderHome(main);
     if (paintKey !== lastPaint) window.scrollTo(0, 0);
     else window.scrollTo(0, y);
@@ -320,7 +341,9 @@
       '<span><b>' + c.due + '</b> ' + esc(t('statDue')) + '</span></div>' +
       '<div class="mrow"><button type="button" class="btn solid" id="btnRandom">' + esc(t('random')) + '</button>' +
       '<button type="button" class="btn" id="btnMiss">' + esc(t('reviewMiss')) + '</button>' +
-      '<button type="button" class="btn" id="btnDue">' + esc(t('due')) + '</button></div></section>' +
+      '<button type="button" class="btn" id="btnDue">' + esc(t('due')) + '</button></div>' +
+      '<div class="mrow"><button type="button" class="btn" id="btnPlace">' + esc(t('openPlace')) + '</button>' +
+      '<button type="button" class="btn" id="btnLecture">' + esc(t('openLecture')) + '</button></div></section>' +
       chipFilters() +
       '<div class="cards">' + (list.length ? list.map(cardHtml).join('') : '<p class="empty">' + esc(t('empty')) + '</p>') + '</div>';
     main.querySelectorAll('[data-f]').forEach(function (btn) {
@@ -344,6 +367,8 @@
       state.filter = { cat: 'all', diff: 'all', status: 'due' };
       render();
     });
+    document.getElementById('btnPlace').addEventListener('click', function () { go('#/place'); });
+    document.getElementById('btnLecture').addEventListener('click', function () { enterLecture(CASES[0].id); });
   }
 
   function cardHtml(c) {
@@ -377,15 +402,53 @@
     var practice = state.session && state.session.mode === 'practice';
     main.innerHTML = caseShell(item, exam, practice);
     bindCase(item, exam, practice);
-    mountTrace(item, shown(item), {
-      layout: item.layout === 'strip' ? 'strip' : '12',
-      leads: item.stripLeads || ['II'],
+    mountTrace(item, shown(item), traceOpts(item, {
       overlay: (!exam && state.showNormal) ? ECGAcquire.prepare(generate(normalCfg()), { filter: state.paper.filter }) : null,
       hiLeads: (!exam && state.guideOn) ? guideLeads(item) : [],
-      hiTime: (!exam && state.guideOn) ? guideHi(generate(item.cfg)) : null,
+      hiTime: (!exam && state.guideOn) ? guideHi(generate(item.cfg)) : null
+    }));
+  }
+
+  function traceOpts(item, extra) {
+    var focused = state.focusLead;
+    var opts = {
+      layout: focused ? 'strip' : (item.layout === 'strip' ? 'strip' : '12'),
+      leads: focused ? [focused] : (item.stripLeads || ['II']),
       speed: state.paper.speed,
       gain: state.paper.gain
-    });
+    };
+    var k;
+    if (extra) for (k in extra) opts[k] = extra[k];
+    if (focused) {
+      opts.layout = 'strip';
+      opts.leads = [focused];
+    }
+    return opts;
+  }
+
+  function pageLeads(item) {
+    var extra = item.cfg && item.cfg.extraLeads;
+    var chest = extra === 'right' ? ['V1', 'V2', 'V3', 'V4R', 'V5R', 'V6R']
+      : extra === 'posterior' ? ['V1', 'V2', 'V3', 'V7', 'V8', 'V9']
+      : ['V1', 'V2', 'V3', 'V4', 'V5', 'V6'];
+    if (item.layout === 'strip') return item.stripLeads || ['II'];
+    return ['I', 'II', 'III', 'aVR', 'aVL', 'aVF'].concat(chest);
+  }
+
+  function leadPicks(item) {
+    if (item.layout !== '12') return '';
+    return '<div class="lead-picks" aria-label="' + esc(t('focusAll')) + '">' + pageLeads(item).map(function (name) {
+      return '<button type="button" class="btn sm lead-pick' + (state.focusLead === name ? ' on' : '') + '" data-focus="' + esc(name) + '">' + esc(name) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function placeFault(item) {
+    if (item.id === 'lara') return 'arms';
+    if (item.id === 'chestswap') return 'swap';
+    if (item.id === 'loose') return 'loose';
+    if (item.id === 'rvinf') return 'right';
+    if (item.id === 'posterior') return 'back';
+    return '';
   }
 
   function caseShell(item, exam, practice) {
@@ -405,8 +468,10 @@
       (exam ? '' :
         '<button type="button" class="btn' + (state.showNormal ? ' on' : '') + '" id="btnNorm">' + esc(state.showNormal ? t('normalHide') : t('normalShow')) + '</button>' +
         '<button type="button" class="btn' + (state.guideOn ? ' on' : '') + '" id="btnGuide">' + esc(state.guideOn ? t('guideHide') : t('guide')) + '</button>' +
-        '<button type="button" class="btn" id="btnPrint">' + esc(t('print')) + '</button>') +
-      '</div>' + paperControls() +
+        '<button type="button" class="btn" id="btnPrint">' + esc(t('print')) + '</button>' +
+        '<button type="button" class="btn" id="btnLectCase">' + esc(t('openLecture')) + '</button>') +
+      '</div>' + paperControls() + leadPicks(item) +
+      (state.focusLead ? '<p class="focusline en"><b>' + esc(state.focusLead) + '</b> ' + esc(t('focusHint')) + ' <button type="button" class="btn sm" id="clearFocus">' + esc(t('focusAll')) + '</button></p>' : '') +
       '<div class="trace-scroll" id="traceScroll"><div class="trace-stage" id="traceStage"></div></div>' +
       '<p class="calread" id="calRead">' + esc(t('calRead')) + '</p>' +
       guideHtml(item) +
@@ -522,6 +587,7 @@
         return bits;
       })() +
       '<h3>' + esc(t('teaching')) + '</h3><ul>' + item.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul>' +
+      (placeFault(item) ? '<p><button type="button" class="btn" id="btnFromCase" data-place="' + esc(placeFault(item)) + '">' + esc(t('seePlace')) + '</button></p>' : '') +
       '<div class="next ' + item.next + '"><b>' + esc(t('next')) + ' · ' + esc(t(item.next)) + '</b><p>' + esc(item.nextText) + '</p></div>' +
       '</section>';
   }
@@ -547,7 +613,9 @@
   function printHead(item) {
     var meta = metaOf(item);
     var filt = state.paper.filter === 'monitor' ? '0.5–40 Hz' : state.paper.filter === 'notch' ? 'notch 50 Hz' : '0.05–150 Hz';
-    return '<div class="printhead en"><div class="ph-top"><b>' + esc(t('syntheticPill')) + '</b><span>FM clinic · Medina</span><span>' + esc(meta.mrn || '') + '</span></div>' +
+    var shut = headIsOpen() ? '' : ' shut';
+    return '<div class="ph-bar"><button type="button" class="btn sm" id="phToggle">' + esc(headIsOpen() ? t('headHide') : t('headShow')) + '</button></div>' +
+      '<div class="printhead en' + shut + '"><div class="ph-top"><b>' + esc(t('syntheticPill')) + '</b><span>FM clinic · Medina</span><span>' + esc(meta.mrn || '') + '</span></div>' +
       '<div>' + esc(item.who) + ' · 1 Dec 2026 · not a real patient</div>' +
       '<div class="ph-set">' + state.paper.speed + ' mm/s · ' + state.paper.gain + ' mm/mV · ' + filt + '</div>' +
       '<p class="ph-machine"><b>' + esc(t('machineWarn')) + '.</b> ' + esc(meta.machine || 'Unconfirmed.') + '</p></div>';
@@ -617,7 +685,41 @@
     });
     var next = document.getElementById('btnNext');
     if (next) next.addEventListener('click', function () { advanceSession(); });
+    var lectCase = document.getElementById('btnLectCase');
+    if (lectCase) lectCase.addEventListener('click', function () { enterLecture(item.id); });
+    var fromCase = document.getElementById('btnFromCase');
+    if (fromCase) fromCase.addEventListener('click', function () { go('#/place/' + fromCase.getAttribute('data-place')); });
+    bindHead();
+    bindFocus();
     bindPinch();
+  }
+
+  function bindHead() {
+    var b = document.getElementById('phToggle');
+    if (!b) return;
+    b.addEventListener('click', function () {
+      state.headOpen = !headIsOpen();
+      render();
+    });
+  }
+
+  function bindFocus() {
+    document.querySelectorAll('[data-focus]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var name = btn.getAttribute('data-focus');
+        state.focusLead = state.focusLead === name ? null : name;
+        state.fit = !state.focusLead;
+        state.zoom = 1;
+        render();
+      });
+    });
+    var clear = document.getElementById('clearFocus');
+    if (clear) clear.addEventListener('click', function () {
+      state.focusLead = null;
+      state.fit = true;
+      state.zoom = 1;
+      render();
+    });
   }
 
   function advanceSession() {
@@ -688,7 +790,8 @@
       '<button type="button" class="btn" id="zoomFit">' + esc(t('zoomFit')) + '</button>' +
       '<button type="button" class="btn" id="zoomIn">+</button>' +
       '<button type="button" class="btn' + (state.calOn ? ' on' : '') + '" id="btnCal">' + esc(state.calOn ? t('calHide') : t('cal')) + '</button>' +
-      '</div>' + paperControls() +
+      '</div>' + paperControls() + leadPicks(item) +
+      (state.focusLead ? '<p class="focusline en"><b>' + esc(state.focusLead) + '</b> ' + esc(t('focusHint')) + ' <button type="button" class="btn sm" id="clearFocus">' + esc(t('focusAll')) + '</button></p>' : '') +
       '<div class="trace-scroll" id="traceScroll"><div class="trace-stage" id="traceStage"></div></div>' +
       '<p class="calread" id="calRead">' + esc(t('calRead')) + '</p></div>' +
       '<article class="vignette en"><p><b>' + esc(item.who) + '</b> ' + esc(item.complaint) + '</p><p class="vitals">' + esc(item.vitals) + '</p></article>' +
@@ -698,12 +801,7 @@
       }).join('') +
       '<div class="mrow"><button type="button" class="btn solid big" id="btnLock">' + esc(t('check')) + '</button>' +
       '<button type="button" class="btn" id="btnSkip">' + esc(t('skip')) + '</button></div></fieldset>';
-    mountTrace(item, shown(item), {
-      layout: item.layout === 'strip' ? 'strip' : '12',
-      leads: item.stripLeads || ['II'],
-      speed: state.paper.speed,
-      gain: state.paper.gain
-    });
+    mountTrace(item, shown(item), traceOpts(item));
     document.getElementById('zoomIn').addEventListener('click', function () { state.fit = false; state.zoom = Math.min(2.8, state.zoom * 1.25); layoutTrace(); });
     document.getElementById('zoomOut').addEventListener('click', function () { state.fit = false; state.zoom = Math.max(0.55, state.zoom / 1.25); layoutTrace(); });
     document.getElementById('zoomFit').addEventListener('click', function () { state.fit = true; layoutTrace(); });
@@ -724,6 +822,8 @@
     });
     document.getElementById('btnLock').addEventListener('click', function () { lockExam(item, false); });
     document.getElementById('btnSkip').addEventListener('click', function () { lockExam(item, true); });
+    bindHead();
+    bindFocus();
     bindPinch();
     stopTimer();
     timerHandle = setInterval(function () {
@@ -743,6 +843,7 @@
     record(item.id, ok);
     state.session.answers.push({ id: item.id, choice: choice, ok: ok });
     state.choice = null;
+    state.focusLead = null;
     state.session.i += 1;
     state.session.locked = false;
     state.session.deadline = Date.now() + 60000;
@@ -883,6 +984,7 @@
 
   function renderRead(main) {
     var steps = [
+      ['0. ' + t('readPlaceTitle'), t('readPlaceBody')],
       ['1. Is this ECG usable?', 'Confirm the name if you have one, the paper speed (25 mm/s) and the gain (10 mm/mV). Look at the calibration pulse: it should be 2 large squares tall. A wandering baseline or a disconnected lead is not a diagnosis.'],
       ['2. Rate', 'On a rhythm strip, 300 divided by the number of large squares between R waves. Or count QRS complexes in 10 seconds and multiply by 6. Use the calipers and read the milliseconds.'],
       ['3. Rhythm', 'Is there a P before every QRS and a QRS after every P? Are the P waves the same shape? Is the R-R regular? No P waves plus irregular means atrial fibrillation. A sawtooth near 300/min means flutter.'],
@@ -893,14 +995,23 @@
       ['8. What happens next', 'Three doors: manage in clinic, urgent referral today, or call an ambulance. Chest-pain STEMI, complete heart block, VF, unstable VT, and severe hyperkalaemia do not go home.']
     ];
     main.innerHTML = '<h1>' + esc(t('readTitle')) + '</h1>' +
+      '<div class="mrow"><button type="button" class="btn solid" id="btnPlaceRead">' + esc(t('openPlace')) + '</button>' +
+      '<button type="button" class="btn" id="btnLectRead">' + esc(t('openLecture')) + '</button></div>' +
       '<div class="trace-scroll short" id="readScroll"><div class="trace-stage" id="readStage"></div></div>' +
-      '<ol class="steps en">' + steps.map(function (s) { return '<li><b>' + esc(s[0]) + '</b><p>' + esc(s[1]) + '</p></li>'; }).join('') + '</ol>';
+      '<ol class="steps">' + steps.map(function (s, i) {
+        return '<li' + (i === 0 ? '' : ' class="en"') + '><b>' + esc(s[0]) + '</b><p>' + esc(s[1]) + '</p></li>';
+      }).join('') + '</ol>' +
+      '<section class="prose"><h2>' + esc(t('lectKeysTitle')) + '</h2><ul>' +
+      ['kLeft', 'kRight', 'kSpace', 'kN', 'kT', 'kEsc', 'kClick'].map(function (k) { return '<li>' + esc(t(k)) + '</li>'; }).join('') +
+      '</ul></section>';
     var result = generate(normalCfg());
     var built = ECGRender.build(result, { layout: '12', rhythmTag: 'Rhythm' });
     document.getElementById('readStage').appendChild(built.svg);
     var sc = document.getElementById('readScroll');
     var px = Math.max((sc.clientWidth - 4) / built.mmW, 2.2);
     built.svg.style.width = (built.mmW * px) + 'px';
+    document.getElementById('btnPlaceRead').addEventListener('click', function () { go('#/place'); });
+    document.getElementById('btnLectRead').addEventListener('click', function () { enterLecture(CASES[0].id); });
   }
 
   function renderProgress(main) {
@@ -930,12 +1041,12 @@
   function renderCredits(main) {
     main.innerHTML = '<h1>' + esc(t('credTitle')) + '</h1>' +
       '<div class="prose en">' +
-      '<p>ECG Simulator v2 is an offline teaching tool for family medicine residents. It was built for Dr Zeyad Halawani, family medicine resident at National Guard Hospital, Medina, with a Saudi Board primary-care focus. It is not a medical device and must not be used to make a decision about a real patient. Every page is marked synthetic.</p>' +
+      '<p>ECG Simulator v3 is an offline teaching tool for family medicine residents. It was built for Dr Zeyad Halawani, family medicine resident at National Guard Hospital, Medina, with a Saudi Board primary-care focus. It is not a medical device and must not be used to make a decision about a real patient. Every page is marked synthetic.</p>' +
       '<h2>Tracings</h2>' +
       '<p>Every tracing is synthetic. The browser draws it from a parametric cardiac-dipole model onto ECG paper at the speed and gain you set. No photograph, scan, or waveform from a real patient is included. Do not treat a measurement on these pages as a calibrated clinical recording.</p>' +
       '<h2>Waveform engine — MIT</h2>' +
       '<p>The dipole model, beat scheduler, and morphology rules are the unmodified scripts in <code>js/vendor/</code>, from the <a href="https://github.com/arpitre/12-Lead-Generator">12-Lead EKG Generator</a>. Copyright (c) 2026 12-Lead EKG Generator contributors. MIT License. Commercial use is allowed if the copyright and permission notice stay with the code. Full text: <code>js/vendor/LICENSE-12-lead-generator.txt</code>.</p>' +
-      '<p>This app’s pages, case vignettes, renderer, two-marker calipers, Arabic interface, quiz, printout header, and acquisition controls are separate and were written for this project.</p>' +
+      '<p>This app’s pages, case vignettes, renderer, two-marker calipers, Arabic interface, quiz, printout header, and acquisition controls are separate and were written for this project. The v3 electrode diagram is an original inline drawing made for this app. It is not copied from a textbook, an atlas, or a device manual. The lecture layout is original interface code.</p>' +
       '<h2>Acquisition code written here</h2>' +
       '<p><code>js/acquire.js</code> adds 50 Hz mains interference, a one-pole high-pass for monitor mode, a short moving average, and a precordial cable swap. Those are standard techniques, written for this app. Limb-lead reversal, tremor, baseline wander, and a loose electrode are options already inside the MIT engine (<code>cfg.artifact</code>). No ECGSYN source was copied. Right-sided (V4R–V6R) and posterior (V7–V9) columns use the lead vectors already shipped in the MIT engine.</p>' +
       '<h2>Models that were not copied</h2>' +
@@ -943,7 +1054,7 @@
       '<h2>Font — SIL Open Font License 1.1</h2>' +
       '<p>Noto Sans Arabic, copyright 2010, 2012–2020 Google Inc. and 2015–2020 Google LLC. Files <code>fonts/NotoSansArabic-Regular.ttf</code> and <code>fonts/NotoSansArabic-Bold.ttf</code>. The licence text is <code>fonts/OFL-1.1.txt</code>. You may use the font, including commercially, inside this app. You may not sell the font files on their own.</p>' +
       '<h2>Real ECG databases — not bundled</h2>' +
-      '<p>PTB-XL (CC BY 4.0), Chapman–Shaoxing (CC BY 4.0), LUDB (ODC-By 1.0) and MIT-BIH Arrhythmia (ODC-By 1.0) allow reuse with attribution, including commercial use. None of their waveforms are in v2. A real record would have to keep its real id and its real label, with no invented age or story. That mode was left out so the phone zip stays small and every vignette stays clearly fictional. The credits would name the record if one were added later.</p>' +
+      '<p>PTB-XL (CC BY 4.0), Chapman–Shaoxing (CC BY 4.0), LUDB (ODC-By 1.0) and MIT-BIH Arrhythmia (ODC-By 1.0) allow reuse with attribution, including commercial use. None of their waveforms are in this version. A real record would have to keep its real id and its real label, with no invented age or story. That mode stays deferred: a real tracing beside a fictional vignette would misrepresent the person it came from, and the phone copy is meant to stay a synthetic teaching set. The credits would name the record if one were added later.</p>' +
       '<h2>Look and feel</h2>' +
       '<p>Navy, teal, coral, and amber follow the teaching series’ POCUS simulator so the two tools feel related. That project’s code was not copied. Colours are not a substitute for its licence, and this app does not claim to be part of it.</p>' +
       '<h2>Nothing else</h2>' +
@@ -972,6 +1083,22 @@
       var cr = document.getElementById('calRead');
       if (cr) cr.textContent = t('calRead');
     }
+    bindLeadHits();
+  }
+
+  function bindLeadHits() {
+    if (!traceCtl || !traceCtl.built || !traceCtl.built.svg) return;
+    if (document.body.classList.contains('lecture')) return;
+    traceCtl.built.svg.querySelectorAll('.lead-hit').forEach(function (node) {
+      node.addEventListener('click', function () {
+        var name = node.getAttribute('data-lead');
+        if (!name || state.focusLead === name) return;
+        state.focusLead = name;
+        state.fit = false;
+        state.zoom = 1;
+        render();
+      });
+    });
   }
 
   function writeCal(info) {
@@ -988,7 +1115,11 @@
     if (!sc) return;
     var fitPx = (sc.clientWidth - 4) / traceCtl.built.mmW;
     var px;
-    if (state.fit) px = Math.max(0.9, fitPx);
+    if (document.body.classList.contains('lecture')) px = Math.max(0.9, fitPx);
+    else if (state.focusLead && !state.fit) {
+      var floorF = window.innerWidth < 900 ? 3.6 : Math.max(fitPx, 3.15);
+      px = floorF * state.zoom;
+    } else if (state.fit) px = Math.max(0.9, fitPx);
     else {
       var floor = traceCtl.layout === 'strip' ? 3.15 : 2.5;
       if (window.innerWidth >= 900) floor = Math.max(fitPx, 3);
@@ -1024,10 +1155,201 @@
     return Math.sqrt(dx * dx + dy * dy) || 1;
   }
 
+  function renderPlace(main) {
+    var route = currentRoute();
+    var fault = route.fault || '';
+    if (fault === 'right') state.place.right = true;
+    if (fault === 'back') state.place.back = true;
+    var mode = (fault === 'arms' || fault === 'high' || fault === 'swap' || fault === 'loose') ? fault : 'none';
+    var lang = state.lang === 'ar' ? 'ar' : 'en';
+    var active = state.place.active || 'V1';
+    var tipKey = {
+      RA: 'tipRA', LA: 'tipLA', RL: 'tipRL', LL: 'tipLL',
+      V1: 'tipV1', V2: 'tipV2', V3: 'tipV3', V4: 'tipV4', V5: 'tipV5', V6: 'tipV6',
+      V3R: 'tipV3R', V4R: 'tipV4R', V5R: 'tipV5R', V6R: 'tipV6R',
+      V7: 'tipV7', V8: 'tipV8', V9: 'tipV9',
+      lmLouis: 'tipLouis', lm4: 'tipIcs4', lm5: 'tipIcs5', lmMcl: 'tipMcl', lmAal: 'tipAal', lmMal: 'tipMal'
+    }[active] || 'tipV1';
+    var heading = active.indexOf('lm') === 0 ? ECGPlace.text(lang, active) : active;
+    var modes = ['none', 'arms', 'high', 'swap', 'loose'];
+    var modeLabel = { none: 'placeCorrect', arms: 'placeArms', high: 'placeHigh', swap: 'placeSwap', loose: 'placeLoose' };
+    var effectBits = [ECGPlace.text(lang, mode === 'none' ? 'effectNone' : ECGPlace.effectKey(mode, false, false))];
+    if (state.place.right) effectBits.push(ECGPlace.text(lang, 'effectRight'));
+    if (state.place.back) effectBits.push(ECGPlace.text(lang, 'effectBack'));
+    main.innerHTML =
+      '<p class="backline"><button type="button" class="link" id="btnBack">' + esc(t('back')) + '</button></p>' +
+      '<h1>' + esc(t('placeTitle')) + '</h1>' +
+      '<p class="lead">' + esc(ECGPlace.text(lang, 'intro')) + '</p>' +
+      '<div class="mrow place-modes">' + modes.map(function (m) {
+        var hash = m === 'none' ? '#/place' : '#/place/' + m;
+        return '<button type="button" class="btn' + (mode === m ? ' on' : '') + '" data-go="' + hash + '">' + esc(t(modeLabel[m])) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="mrow">' +
+      '<button type="button" class="btn' + (state.place.right ? ' on' : '') + '" id="togRight">' + esc(t('placeRight')) + '</button>' +
+      '<button type="button" class="btn' + (state.place.back ? ' on' : '') + '" id="togBack">' + esc(t('placeBack')) + '</button>' +
+      '</div>' +
+      '<div class="place-stage" id="placeStage">' +
+      ECGPlace.front({ lang: lang, mode: mode, right: state.place.right, active: active }) +
+      (state.place.back ? ECGPlace.back({ lang: lang, active: active }) : '') +
+      '</div>' +
+      '<section class="place-tip"><h2>' + esc(heading) + '</h2><p>' + esc(ECGPlace.text(lang, tipKey)) + '</p></section>' +
+      '<section class="place-effect"><p>' + effectBits.map(function (bit) { return esc(bit); }).join('</p><p>') + '</p>' +
+      (mode === 'high' ? '<p class="modelnote">' + esc(ECGPlace.text(lang, 'highGap')) + '</p>' : '') +
+      '<div class="mrow">' + ECGPlace.links(mode, state.place.right, state.place.back).map(function (link) {
+        return '<button type="button" class="btn" data-case="' + esc(link.id) + '">' + esc(ECGPlace.text(lang, link.key)) + '</button>';
+      }).join('') + '</div></section>';
+    document.getElementById('btnBack').addEventListener('click', function () { go('#/'); });
+    main.querySelectorAll('[data-go]').forEach(function (btn) {
+      btn.addEventListener('click', function () { go(btn.getAttribute('data-go')); });
+    });
+    document.getElementById('togRight').addEventListener('click', function () {
+      state.place.right = !state.place.right;
+      render();
+    });
+    document.getElementById('togBack').addEventListener('click', function () {
+      state.place.back = !state.place.back;
+      render();
+    });
+    main.querySelectorAll('.ep').forEach(function (node) {
+      node.addEventListener('click', function () {
+        state.place.active = node.getAttribute('data-id');
+        render();
+      });
+    });
+    main.querySelectorAll('[data-case]').forEach(function (btn) {
+      btn.addEventListener('click', function () { openCase(btn.getAttribute('data-case'), null); });
+    });
+  }
+
+  function renderLecture(main) {
+    if (!state.lecture) {
+      state.lecture = { revealed: false, notes: false, keys: false, deadline: 0, timerMs: 45000, caseId: '' };
+    }
+    var route = currentRoute();
+    var item = (route.id && caseById(route.id)) || CASES[0];
+    var idx = 0;
+    var n;
+    for (n = 0; n < CASES.length; n++) if (CASES[n].id === item.id) idx = n;
+    var L = state.lecture;
+    if (L.caseId !== item.id) {
+      L.caseId = item.id;
+      L.revealed = false;
+      if (L.deadline) L.deadline = Date.now() + L.timerMs;
+    }
+    var correctText = '';
+    item.choices.forEach(function (ch) { if (ch[0] === item.answer) correctText = ch[1]; });
+    var left = L.deadline ? Math.max(0, Math.ceil((L.deadline - Date.now()) / 1000)) : 0;
+    main.innerHTML =
+      '<div class="lect">' +
+      '<div class="lect-bar">' +
+      '<button type="button" class="btn" id="lectPrev">' + esc(t('lectPrev')) + '</button>' +
+      '<button type="button" class="btn" id="lectNext">' + esc(t('lectNext')) + '</button>' +
+      '<span class="lect-count">' + (idx + 1) + ' / ' + CASES.length + '</span>' +
+      '<button type="button" class="btn solid" id="lectReveal">' + esc(L.revealed ? t('lectHideAns') : t('lectReveal')) + '</button>' +
+      '<button type="button" class="btn' + (L.notes ? ' on' : '') + '" id="lectNotes">' + esc(L.notes ? t('lectNotesHide') : t('lectNotes')) + '</button>' +
+      '<button type="button" class="btn' + (L.deadline ? ' on' : '') + '" id="lectTimer">' + esc(L.deadline ? t('lectTimerStop') : t('lectTimer')) + '</button>' +
+      '<b class="lect-clock' + (L.deadline && left === 0 ? ' done' : '') + '" id="lectClock">' + (L.deadline ? String(left) : '') + '</b>' +
+      '<button type="button" class="btn" id="lectKeys">' + esc(t('lectKeys')) + '</button>' +
+      '<button type="button" class="btn" id="lectExit">' + esc(t('lectExit')) + '</button>' +
+      '</div>' +
+      '<p class="lect-disc">' + esc(t('footer')) + '</p>' +
+      '<p class="lect-read">' + esc(t('lectRead')) + '</p>' +
+      '<h1 class="case-title en">' + esc(item.title) + '</h1>' +
+      '<div class="trace-panel"><div class="trace-scroll" id="traceScroll"><div class="trace-stage" id="traceStage"></div></div>' +
+      '<p class="calread" id="calRead"></p></div>' +
+      (L.revealed ? '<section class="lect-answer en"><p>' + esc(t('answerIs')) + '</p><h2>' + esc(correctText) + '</h2><p>' + esc(item.explain) + '</p></section>' : '') +
+      (L.notes ? '<section class="lect-notes en"><h2>' + esc(t('lectNotes')) + '</h2><p><b>' + esc(t('answerIs')) + ':</b> ' + esc(correctText) + '</p><p><b>' + esc(item.who) + '</b> ' + esc(item.complaint) + '</p><p>' + esc(item.vitals) + '</p><p><b>' + esc(item.ask) + '</b></p><ul>' +
+        item.points.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul><p><b>' + esc(t('next')) + ':</b> ' + esc(item.nextText) + '</p></section>' : '') +
+      (L.keys ? '<section class="lect-keys"><h2>' + esc(t('lectKeysTitle')) + '</h2><ul>' +
+        ['kLeft', 'kRight', 'kSpace', 'kN', 'kT', 'kEsc', 'kClick'].map(function (k) { return '<li>' + esc(t(k)) + '</li>'; }).join('') +
+        '</ul></section>' : '') +
+      '</div>';
+    state.fit = true;
+    mountTrace(item, shown(item), {
+      layout: item.layout === 'strip' ? 'strip' : '12',
+      leads: item.stripLeads || ['II'],
+      speed: 25,
+      gain: 10
+    });
+    document.getElementById('lectPrev').addEventListener('click', function () { lectGo(idx - 1); });
+    document.getElementById('lectNext').addEventListener('click', function () { lectGo(idx + 1); });
+    document.getElementById('lectReveal').addEventListener('click', function () { L.revealed = !L.revealed; render(); });
+    document.getElementById('lectNotes').addEventListener('click', function () { L.notes = !L.notes; render(); });
+    document.getElementById('lectTimer').addEventListener('click', function () {
+      L.deadline = L.deadline ? 0 : Date.now() + L.timerMs;
+      render();
+    });
+    document.getElementById('lectKeys').addEventListener('click', function () { L.keys = !L.keys; render(); });
+    document.getElementById('lectExit').addEventListener('click', function () { exitLecture(); });
+    if (L.deadline && left > 0) {
+      lectHandle = setInterval(function () {
+        var el = document.getElementById('lectClock');
+        if (!el || !state.lecture || !state.lecture.deadline) { stopLect(); return; }
+        var remain = Math.max(0, Math.ceil((state.lecture.deadline - Date.now()) / 1000));
+        el.textContent = String(remain);
+        if (remain <= 0) { el.classList.add('done'); stopLect(); }
+      }, 250);
+    }
+  }
+
+  function lectGo(i) {
+    var n = CASES.length;
+    var idx = ((i % n) + n) % n;
+    go('#/lecture/' + CASES[idx].id);
+  }
+
+  function enterLecture(id) {
+    state.lecture = { revealed: false, notes: false, keys: false, deadline: 0, timerMs: 45000, caseId: '' };
+    state.focusLead = null;
+    var root = document.documentElement;
+    if (document.fullscreenEnabled && root.requestFullscreen) {
+      var pending = root.requestFullscreen();
+      if (pending && pending.catch) pending.catch(function () {});
+    }
+    go('#/lecture/' + (id || CASES[0].id));
+  }
+
+  function exitLecture() {
+    state.lecture = null;
+    if (document.fullscreenElement && document.exitFullscreen) {
+      var pending = document.exitFullscreen();
+      if (pending && pending.catch) pending.catch(function () {});
+    }
+    go('#/');
+  }
+
+  function lectureIndex() {
+    var route = currentRoute();
+    var n;
+    for (n = 0; n < CASES.length; n++) if (CASES[n].id === route.id) return n;
+    return 0;
+  }
+
   window.addEventListener('hashchange', render);
   window.addEventListener('resize', function () { layoutTrace(); });
   document.getElementById('btnLang').addEventListener('click', function () {
     setLang(state.lang === 'ar' ? 'en' : 'ar');
+  });
+  document.addEventListener('keydown', function (e) {
+    if (currentRoute().name !== 'lecture') return;
+    if (e.key === 'Escape') { e.preventDefault(); exitLecture(); return; }
+    if (!state.lecture) return;
+    if (e.key === 'ArrowRight') { e.preventDefault(); lectGo(lectureIndex() + 1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); lectGo(lectureIndex() - 1); }
+    else if (e.key === ' ' && (!e.target || e.target.tagName !== 'BUTTON')) {
+      e.preventDefault();
+      state.lecture.revealed = !state.lecture.revealed;
+      render();
+    } else if (e.key === 'n' || e.key === 'N') {
+      state.lecture.notes = !state.lecture.notes;
+      render();
+    } else if (e.key === 't' || e.key === 'T') {
+      state.lecture.deadline = state.lecture.deadline ? 0 : Date.now() + state.lecture.timerMs;
+      render();
+    } else if (e.key === '?' || e.key === 'k' || e.key === 'K') {
+      state.lecture.keys = !state.lecture.keys;
+      render();
+    }
   });
 
   setLang(state.lang);

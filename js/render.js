@@ -74,6 +74,7 @@ window.ECGRender = (function () {
     var rhythm = null;
     var mmW, mmH;
     var extra = (result.config && result.config.extraLeads) || 'none';
+    var hits = [];
 
     if (layout === '12') {
       var win = 2.5 * (25 / speed);
@@ -110,6 +111,7 @@ window.ECGRender = (function () {
           if (opts.overlay) s.push(leadPath(opts.overlay, name, t0, t0 + win, x, base, clip, 'trace-ghost', speed, gain));
           s.push(leadPath(result, name, t0, t0 + win, x, base, clip, 'trace', speed, gain));
           s.push('<text class="leadlab" x="' + (x + 1.2).toFixed(2) + '" y="' + (yRow + 4.2) + '">' + esc(name) + '</text>');
+          hits.push([name, x, yRow, colW, rowH]);
         }
       }
       var yR = top + rowH * 3;
@@ -126,6 +128,7 @@ window.ECGRender = (function () {
       s.push(leadPath(result, rhyLead, 0, stripSec, x0, baseR, clip + 2, 'trace', speed, gain));
       s.push('<text class="leadlab" x="' + (x0 + 1.2).toFixed(2) + '" y="' + (yR + 4.2) + '">' + esc(rhyLead) + '</text>');
       s.push('<text class="rhy-tag" x="' + (mmW - pad - 1).toFixed(2) + '" y="' + (yR + 4.2) + '" text-anchor="end">SYNTHETIC</text>');
+      hits.push([rhyLead, x0, yR, Math.max(10, mmW - x0 - pad), rhyH]);
       rhythm = { x0: x0, yTop: yR, yBot: yR + rhyH, t0: 0, t1: stripSec, mmPerSec: speed, mmPerMv: gain };
     } else if (layout === 'strip') {
       var leads = opts.leads && opts.leads.length ? opts.leads : ['II'];
@@ -153,6 +156,7 @@ window.ECGRender = (function () {
         if (opts.overlay) s.push(leadPath(opts.overlay, leads[i], 0, sec, x0b, base2, clip2, 'trace-ghost', speed, gain));
         s.push(leadPath(result, leads[i], 0, sec, x0b, base2, clip2, 'trace', speed, gain));
         s.push('<text class="leadlab" x="' + (x0b + 1.2).toFixed(2) + '" y="' + (y + 4.6) + '">' + esc(leads[i]) + '</text>');
+        hits.push([leads[i], x0b, y, speed * sec, rowH2]);
       }
       rhythm = { x0: x0b, yTop: pad, yBot: mmH - pad, t0: 0, t1: sec, mmPerSec: speed, mmPerMv: gain };
     } else {
@@ -174,10 +178,17 @@ window.ECGRender = (function () {
         s.push('<path class="calpulse" d="' + calPulse(pad + 1, bk, speed, gain) + '"/>');
         s.push(leadPath(result, leadsS[k], tS, tS + secs, x0c, bk, 14, 'trace', speed, gain));
         s.push('<text class="leadlab" x="' + (x0c + 1.2).toFixed(2) + '" y="' + (yk + 4.2) + '">' + esc(leadsS[k]) + '</text>');
+        hits.push([leadsS[k], x0c, yk, speed * secs, rowHS]);
       }
       rhythm = { x0: x0c, yTop: pad, yBot: mmH - pad, t0: tS, t1: tS + secs, mmPerSec: speed, mmPerMv: gain };
     }
 
+    var hi;
+    for (hi = 0; hi < hits.length; hi++) {
+      var H = hits[hi];
+      s.push('<rect class="lead-hit" data-lead="' + esc(H[0]) + '" x="' + H[1].toFixed(2) + '" y="' + H[2].toFixed(2) +
+        '" width="' + H[3].toFixed(2) + '" height="' + H[4].toFixed(2) + '"/>');
+    }
     s.push('</svg>');
     var wrap = document.createElement('div');
     wrap.innerHTML = s.join('');
